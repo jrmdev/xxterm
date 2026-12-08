@@ -107,6 +107,119 @@ async fn socks_connect_relays_traffic_with_the_clients_originator_address() {
     .unwrap();
 }
 
+struct BurstServer(Option<oneshot::Sender<()>>);
+
+impl server::Handler for BurstServer {
+    type Error = russh::Error;
+
+    async fn auth_password(&mut self, _: &str, _: &str) -> Result<server::Auth, Self::Error> {
+        Ok(server::Auth::Accept)
+    }
+
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        channel: Channel<server::Msg>,
+        host: &str,
+        _: u32,
+        _: &str,
+        _: u32,
+        _: &mut server::Session,
+    ) -> Result<bool, Self::Error> {
+        match host {
+            "slow.test" => {
+                let sent = self.0.take().unwrap();
+                tokio::spawn(async move {
+                    let mut stream = channel.into_stream();
+                    for i in 0..=255u8 {
+                        stream.write_all(&[i; 1024]).await.unwrap();
+                    }
+                    stream.shutdown().await.unwrap();
+                    let _ = sent.send(());
+                });
+            }
+            "fast.test" => {
+                tokio::spawn(async move {
+                    channel.into_stream().write_all(b"ok").await.unwrap();
+                });
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+}
+
+async fn socks_client(handle: ForwardHandle, host: &str) -> TcpStream {
+    // Keep kernel buffers small so a paused reader backs up the bridge on loopback.
+    let listener = tokio::net::TcpSocket::new_v4().unwrap();
+    listener.set_send_buffer_size(4096).unwrap();
+    listener.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let listener = listener.listen(1).unwrap();
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.set_recv_buffer_size(4096).unwrap();
+    let mut client = socket
+        .connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (stream, peer) = listener.accept().await.unwrap();
+    tokio::spawn(handle_socks5(stream, peer, handle, 1));
+
+    client
+        .write_all(&[5, 1, 0, 5, 1, 0, 3, host.len() as u8])
+        .await
+        .unwrap();
+    client.write_all(host.as_bytes()).await.unwrap();
+    client.write_u16(443).await.unwrap();
+    let mut reply = [0; 12];
+    client.read_exact(&mut reply).await.unwrap();
+    assert_eq!(&reply[..4], &[5, 0, 5, 0], "SOCKS CONNECT to {host}");
+    client
+}
+
+#[tokio::test]
+async fn paused_download_does_not_block_another_socks_hostname() {
+    let (sent, burst) = oneshot::channel();
+    let (addr, _) = run_test_ssh(BurstServer(Some(sent))).await;
+    let connection = ssh::connect_test_forward_transport(addr).await.unwrap();
+    let mut slow = socks_client(connection.handle.clone(), "slow.test").await;
+    timeout(Duration::from_secs(5), burst)
+        .await
+        .unwrap()
+        .unwrap();
+
+    // The second CONNECT and its payload must arrive before we resume reading.
+    timeout(Duration::from_secs(3), async {
+        let mut fast = socks_client(connection.handle.clone(), "fast.test").await;
+        let mut reply = [0; 2];
+        fast.read_exact(&mut reply).await.unwrap();
+        assert_eq!(&reply, b"ok");
+    })
+    .await
+    .expect("paused download blocked another SOCKS hostname");
+
+    let mut data = Vec::new();
+    timeout(Duration::from_secs(15), slow.read_to_end(&mut data))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(data.len(), 256 * 1024);
+    for (i, chunk) in data.chunks_exact(1024).enumerate() {
+        assert_eq!(chunk, &[i as u8; 1024]);
+    }
+}
+
+#[tokio::test]
+async fn full_download_queue_releases_a_stalled_channel() {
+    let (writer, _paused_reader) = io::duplex(1);
+    let error = timeout(
+        FULL_QUEUE_TIMEOUT * 2,
+        relay_download(io::repeat(1), writer),
+    )
+    .await
+    .expect("a stalled reader must not hold the SSH session indefinitely")
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+}
+
 fn config(kind: &str, port: u16) -> PortForward {
     PortForward {
         id: 1,

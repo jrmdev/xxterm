@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, Weak};
@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, Weak};
 use russh::client;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
-use tokio::io::{copy_bidirectional, AsyncReadExt, AsyncWriteExt};
+use tokio::io::{self, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{watch, OnceCell};
 use tokio::task::JoinSet;
@@ -464,9 +464,54 @@ pub(crate) async fn bridge_tcp_channel(
     mut stream: TcpStream,
     channel: russh::Channel<client::Msg>,
 ) {
-    let mut channel_stream = channel.into_stream();
-    if let Err(e) = copy_bidirectional(&mut stream, &mut channel_stream).await {
+    let (mut tcp_rx, tcp_tx) = stream.split();
+    let (ssh_rx, mut ssh_tx) = io::split(channel.into_stream());
+    let upload = async {
+        io::copy(&mut tcp_rx, &mut ssh_tx).await?;
+        ssh_tx.shutdown().await
+    };
+    if let Err(e) = tokio::try_join!(upload, relay_download(ssh_rx, tcp_tx)) {
         log::debug!("port forward bridge closed with error: {e}");
+    }
+}
+
+// russh dispatches all channels on one session task. If one channel's receive
+// queue fills, even unrelated direct-tcpip open replies stop being dispatched.
+// Drain bursts while TCP is backpressured. Bound both the backlog and the time
+// a completely stalled reader can hold the session once that backlog fills.
+const MAX_PENDING_DOWNLOAD: usize = 2 * 1024 * 1024;
+const FULL_QUEUE_TIMEOUT: Duration = Duration::from_secs(3);
+
+async fn relay_download(
+    mut ssh: impl AsyncRead + Unpin,
+    mut tcp: impl AsyncWrite + Unpin,
+) -> io::Result<()> {
+    let mut pending = VecDeque::<u8>::new();
+    let mut buf = vec![0; 32 * 1024];
+    loop {
+        let space = (MAX_PENDING_DOWNLOAD - pending.len()).min(buf.len());
+        tokio::select! {
+            biased;
+            written = tcp.write_buf(&mut pending), if !pending.is_empty() => {
+                if written? == 0 {
+                    return Err(io::ErrorKind::WriteZero.into());
+                }
+                if pending.is_empty() && pending.capacity() > buf.len() {
+                    pending = VecDeque::new();
+                }
+            }
+            read = ssh.read(&mut buf[..space]), if space != 0 => {
+                let n = read?;
+                if n == 0 {
+                    tcp.write_all_buf(&mut pending).await?;
+                    return tcp.shutdown().await;
+                }
+                pending.extend(&buf[..n]);
+            }
+            _ = tokio::time::sleep(FULL_QUEUE_TIMEOUT), if space == 0 => {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "forward download queue stayed full"));
+            }
+        }
     }
 }
 
