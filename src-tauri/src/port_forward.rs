@@ -16,8 +16,8 @@ use crate::crypto::MasterPasswordState;
 use crate::session_store::{PortForward, SessionStore};
 use crate::ssh::{self, ForwardConnection, ForwardHandle, KeyPassphraseInput, RemoteForwardTarget};
 
-#[cfg(test)]
-#[path = "port_forward_tests.rs"]
+#[cfg(all(test, xxterm_private_port_forward_tests))]
+#[path = "../tests/unit/port_forward_tests.rs"]
 mod tests;
 
 const START_TIMEOUT: Duration = Duration::from_secs(10);
