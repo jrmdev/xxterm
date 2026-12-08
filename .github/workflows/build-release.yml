@@ -23,17 +23,14 @@ jobs:
           - name: linux
             runner: ubuntu-latest
             os: linux
-            arch: x64
             binary: xxterm
           - name: macos
             runner: macos-latest
             os: macos
-            arch: x64
             binary: xxterm
           - name: windows
             runner: windows-latest
             os: windows
-            arch: x64
             binary: xxterm.exe
 
     steps:
@@ -94,28 +91,44 @@ jobs:
           mkdir -p release
           cp "src-tauri/target/release/${{ matrix.platform.binary }}" "release/${{ matrix.platform.binary }}"
 
+      - name: Name archive from runner architecture
+        id: archive
+        shell: bash
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          PLATFORM: ${{ matrix.platform.os }}
+        run: |
+          case "$RUNNER_ARCH" in
+            X64) arch=x64 ;;
+            ARM64) arch=arm64 ;;
+            *) echo "Unsupported runner architecture: $RUNNER_ARCH" >&2; exit 1 ;;
+          esac
+          # A manually dispatched branch can contain slashes; artifact names cannot.
+          ref="${REF_NAME//\//-}"
+          printf 'name=xxterm_%s-%s-%s.zip\n' "$ref" "$PLATFORM" "$arch" >> "$GITHUB_OUTPUT"
+
       - name: Zip Linux release
         if: runner.os == 'Linux'
         run: |
           cd release
-          zip "../xxterm_${{ github.ref_name }}-${{ matrix.platform.os }}-${{ matrix.platform.arch }}.zip" "${{ matrix.platform.binary }}"
+          zip "../${{ steps.archive.outputs.name }}" "${{ matrix.platform.binary }}"
 
       - name: Zip macOS release
         if: runner.os == 'macOS'
         run: |
           cd release
-          zip "../xxterm_${{ github.ref_name }}-${{ matrix.platform.os }}-${{ matrix.platform.arch }}.zip" "${{ matrix.platform.binary }}"
+          zip "../${{ steps.archive.outputs.name }}" "${{ matrix.platform.binary }}"
 
       - name: Zip Windows release
         if: runner.os == 'Windows'
         shell: pwsh
-        run: Compress-Archive -Path "release/${{ matrix.platform.binary }}" -DestinationPath "xxterm_${{ github.ref_name }}-${{ matrix.platform.os }}-${{ matrix.platform.arch }}.zip" -Force
+        run: Compress-Archive -Path "release/${{ matrix.platform.binary }}" -DestinationPath "${{ steps.archive.outputs.name }}" -Force
 
       - name: Upload zipped artifact
         uses: actions/upload-artifact@v6
         with:
-          name: xxterm_${{ github.ref_name }}-${{ matrix.platform.os }}-${{ matrix.platform.arch }}.zip
-          path: xxterm_${{ github.ref_name }}-${{ matrix.platform.os }}-${{ matrix.platform.arch }}.zip
+          name: ${{ steps.archive.outputs.name }}
+          path: ${{ steps.archive.outputs.name }}
           if-no-files-found: error
 
   publish:
