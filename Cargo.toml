@@ -1,0 +1,59 @@
+[package]
+name = "xxterm"
+version = "2.0.0"
+edition = "2021"
+publish = false
+license = "MIT"
+
+[features]
+visual-probes = []
+
+[dependencies]
+anyhow = "1"
+semver = "1"
+self-replace = "1"
+ureq = "3"
+zip = { version = "4", default-features = false, features = ["deflate"] }
+ab_glyph = "0.2"
+ttf-parser = "0.25.1"
+alacritty_terminal = { path = "vendor/alacritty_terminal" }
+base64 = "0.22"
+crc32c = "0.6"
+chrono = "0.4"
+arboard = "3"
+dirs = "5"
+open = "5.4.5"
+eframe = { version = "0.33.3", default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland"] }
+egui-winit = { version = "0.33.3", default-features = false }
+futures-util = "0.3"
+fs2 = "0.4.3"
+# eframe disables wgpu's default features; explicitly include native backends.
+wgpu = { version = "=27.0.1", default-features = false, features = ["dx12", "metal", "vulkan"] }
+font-kit = { version = "0.14", default-features = false, features = ["source", "source-fontconfig-dlopen"] }
+portable-pty = "0.9.0"
+rfd = { version = "0.15.4", default-features = false, features = ["xdg-portal", "tokio"] }
+ring = "0.17"
+russh = { version = "0.61", default-features = false, features = ["ring", "rsa"] }
+russh-sftp = "=2.3.0"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "io-util", "net", "time", "fs"] }
+rusqlite = { version = "0.31", features = ["bundled", "backup"] }
+rusty-leveldb = "=4.0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zeroize = "1"
+tempfile = "3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_Security", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[build-dependencies]
+find-msvc-tools = "0.1"
+
+[dev-dependencies]
+rand = "0.10"
+tokio-stream = "0.1"
+
+[patch.crates-io]
+vte = { path = "vendor/vte" }
+egui-winit = { path = "vendor/egui-winit" }
+epaint = { path = "vendor/epaint" }

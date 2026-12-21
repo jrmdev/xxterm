@@ -1,0 +1,113 @@
+name: Native release builds
+
+on:
+  push:
+    tags:
+      - "*.*.*"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: xxterm-windows-x64
+            binary: target/release/xxterm.exe
+          - os: macos-26
+            artifact: xxterm-macos-arm64
+            binary: target/release/xxterm
+          - os: ubuntu-24.04
+            artifact: xxterm-linux-x64
+            binary: target/release/xxterm
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux window-system build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes \
+            libwayland-dev \
+            libx11-dev \
+            libx11-xcb-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxrandr-dev \
+            libxi-dev \
+            libxcursor-dev \
+            libxinerama-dev \
+            libxcb-randr0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev
+
+      - name: Build optimized native executable
+        run: cargo build --release --locked --bin xxterm
+
+      - name: Check runtime excludes and renderer
+        run: bash tools/check-native-runtime.sh
+        shell: bash
+
+      - name: Run native unit tests
+        run: cargo test --locked --lib --bin xxterm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Package GitHub release asset
+        env:
+          XXTERM_PLATFORM: ${{ matrix.artifact }}
+          XXTERM_BINARY: ${{ matrix.binary }}
+          XXTERM_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: python .github/scripts/package-release.py
+
+      - name: Upload release package
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.artifact }}
+          path: release-files/xxterm_*.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-xxterm-*
+          merge-multiple: true
+          path: release-files
+
+      - name: Publish all three verified ZIPs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          version="${TAG#v}"
+          zips=(release-files/*.zip)
+          [[ "${#zips[@]}" -eq 3 ]]
+          for platform in windows-x64 macos-arm64 linux-x64; do
+            file="release-files/xxterm_${version}-$platform.zip"
+            test -s "$file"
+            unzip -tq "$file"
+          done
+          gh release create "$TAG" --verify-tag --title "$TAG" --notes "release $version" "${zips[@]}"
