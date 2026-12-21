@@ -108,15 +108,32 @@ pub fn texture(ctx: &egui::Context, icon: &str) -> Option<egui::TextureHandle> {
     ctx.data(|d| d.get_temp(key(icon)))
 }
 
-#[cfg(all(test, windows))]
-#[test]
-fn windows_file_icons_have_color_layers() {
-    let Ok(font) = xxterm::fonts::load("Segoe UI Emoji") else {
-        return;
-    };
-    let ctx = egui::Context::default();
-    install(&ctx, &font.regular);
-    for &icon in ICONS {
-        assert!(texture(&ctx, icon).is_some(), "missing {icon}");
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Self-created MIT-licensed fixture: U+1F517 is two adjacent rectangular
+    // TrueType outlines with a red/blue COLR v0 palette. No OS fonts required.
+    const FONT: &[u8] = include_bytes!("testdata/sftp-colr-v0.ttf");
+
+    #[test]
+    fn installs_supported_colors_and_leaves_missing_icons_to_text_fallback() {
+        let face = Face::parse(FONT, 0).unwrap();
+        let font = FontRef::try_from_slice_and_index(FONT, 0).unwrap();
+        let link = rasterize(&face, &font, "🔗").expect("solid COLR v0 texture");
+        assert!(link.pixels.contains(&Color32::RED));
+        assert!(link.pixels.contains(&Color32::BLUE));
+
+        let ctx = egui::Context::default();
+        install(
+            &ctx,
+            &FaceData {
+                bytes: FONT.to_vec(),
+                index: 0,
+                vertical_metrics: None,
+            },
+        );
+        assert!(texture(&ctx, "🔗").is_some());
+        assert!(texture(&ctx, "📁").is_none());
     }
 }
