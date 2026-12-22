@@ -37,8 +37,11 @@ out = Path("release-files") / f"xxterm_{version}-{platform}.zip"
 out.parent.mkdir(exist_ok=True)
 with ZipFile(out, "w", ZIP_DEFLATED, compresslevel=6) as zf:
     zf.write(binary, executable)
-    for path in notices:
-        zf.write(path, "licenses/" + path.as_posix())
+    # Ship one notice file, not a separate vendor license directory.
+    zf.writestr("THIRD-PARTY-NOTICES.txt", "\n\n".join(
+        f"===== {path.as_posix()} =====\n{path.read_text(encoding='utf-8')}"
+        for path in notices
+    ))
 with ZipFile(out) as zf:
     assert zf.namelist()[0] == executable and zf.testzip() is None
     if platform != "windows-x64":

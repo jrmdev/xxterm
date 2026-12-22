@@ -880,21 +880,48 @@ enum SidebarPane {
     Forwards,
 }
 
-fn sidebar_panel(ctx: &egui::Context, collapsed: bool) -> egui::SidePanel {
+fn show_sidebar(
+    ctx: &egui::Context,
+    collapsed: bool,
+    update_ready: bool,
+    background: Color32,
+    contents: impl FnOnce(&mut egui::Ui),
+) -> egui::Response {
+    use egui::containers::panel::PanelState;
+
+    let frame = egui::Frame::NONE
+        .fill(background)
+        .inner_margin(egui::Margin::same(4));
     if collapsed {
-        egui::SidePanel::left("sidebar-collapsed")
+        return egui::SidePanel::left("sidebar-collapsed")
             .resizable(false)
             .exact_width(32.0)
-    } else {
-        // Keep a distinct panel ID so egui retains the resized expanded width.
-        egui::SidePanel::left("sidebar-expanded")
-            .resizable(true)
-            .default_width(240.0)
-            .min_width(100.0)
-            .max_width(
-                (ctx.content_rect().width() - window_chrome::MIN_ROW_WIDTH).clamp(100.0, 600.0),
-            )
+            .frame(frame)
+            .show(ctx, contents)
+            .response;
     }
+
+    let id = egui::Id::new("sidebar-expanded");
+    let preferred = PanelState::load(ctx, id).map_or(240.0, |state| state.rect.width());
+    let min = if update_ready { 196.0 } else { 100.0 };
+    let max = (ctx.content_rect().width() - window_chrome::MIN_ROW_WIDTH).clamp(min, 600.0);
+    let response = egui::SidePanel::left(id)
+        .default_width(preferred)
+        .width_range(min..=max)
+        .frame(frame)
+        .show(ctx, |ui| {
+            ui.take_available_width();
+            contents(ui);
+        })
+        .response;
+
+    // egui saves the rendered width. Keep the preference unless the user dragged below the cap.
+    if preferred > max && response.rect.width() >= max {
+        let mut rect = response.rect;
+        rect.set_width(preferred);
+        ctx.data_mut(|data| data.insert_persisted(id, PanelState { rect }));
+    }
+    response
 }
 
 fn moved_index(index: usize, from: usize, to: usize) -> usize {
@@ -2452,17 +2479,12 @@ impl eframe::App for App {
             && self.settings_form.is_none()
             && self.delete_session.is_none();
         let sidebar_was_collapsed = self.sidebar_collapsed;
-        let mut panel = sidebar_panel(ctx, sidebar_was_collapsed);
-        if self.updater.poll() && !sidebar_was_collapsed {
-            panel = panel.min_width(196.0);
-        }
-        panel
-            .frame(
-                egui::Frame::NONE
-                    .fill(background)
-                    .inner_margin(egui::Margin::same(4)),
-            )
-            .show(ctx, |ui| {
+        show_sidebar(
+            ctx,
+            sidebar_was_collapsed,
+            self.updater.poll(),
+            background,
+            |ui| {
                 ui.visuals_mut().widgets.inactive.fg_stroke.color =
                     scheme.ui("scrollbar", scheme.ansi(8));
                 if !session_actions_enabled {
@@ -2687,7 +2709,8 @@ impl eframe::App for App {
                         });
                     }
                 }
-            });
+            },
+        );
         if let Some(show) = hidden_files_changed {
             self.show_hidden_files = show;
             for tab in &mut self.tabs {
@@ -9050,6 +9073,47 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_restores_dragged_width_after_a_temporary_window_shrink() {
+        let mut app = app(SessionStore::in_memory().unwrap());
+        app.requested_font = app.settings.font_family.clone();
+        let ctx = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut draw = |width, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 500.0))),
+                events,
+                ..Default::default()
+            };
+            let mut sidebar_width = 0.0;
+            let _ = ctx.run(input, |ctx| {
+                eframe::App::update(&mut app, ctx, &mut frame);
+                sidebar_width = ctx.available_rect().left();
+            });
+            sidebar_width
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        // The second drag deliberately narrows the sidebar while the window limits its width.
+        for (window, from, to) in [(1100.0, 240.0, 360.0), (440.0, 200.0, 175.0)] {
+            assert_eq!(draw(window, vec![]), from);
+            let start = Pos2::new(from - 2.0, 250.0);
+            let end = Pos2::new(to, 250.0);
+            draw(
+                window,
+                vec![egui::Event::PointerMoved(start), button(start, true)],
+            );
+            draw(window, vec![egui::Event::PointerMoved(end)]);
+            assert_eq!(draw(window, vec![button(end, false)]), to);
+            draw(320.0, vec![]);
+            assert_eq!(draw(1100.0, vec![]), to);
+        }
+    }
+
+    #[test]
     fn sidebar_collapse_preserves_the_expanded_panel_width() {
         let ctx = egui::Context::default();
         ctx.data_mut(|data| {
@@ -9068,11 +9132,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ctx| {
-                    width = sidebar_panel(ctx, collapsed)
-                        .show(ctx, |ui| {
-                            ui.take_available_space();
-                        })
-                        .response
+                    width = show_sidebar(ctx, collapsed, false, Color32::BLACK, |_| {})
                         .rect
                         .width();
                 },
@@ -11583,13 +11643,11 @@ mod tests {
                         ..Default::default()
                     },
                     |ctx| {
-                        width = sidebar_panel(ctx, false)
-                            .show(ctx, |ui| {
-                                draw_file_browser(ui, browser, None, scheme);
-                            })
-                            .response
-                            .rect
-                            .width();
+                        width = show_sidebar(ctx, false, false, scheme.background(), |ui| {
+                            draw_file_browser(ui, browser, None, scheme);
+                        })
+                        .rect
+                        .width();
                     },
                 );
                 assert!(

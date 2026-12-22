@@ -14,4 +14,6 @@
 
 `vendor/egui-winit` is a local copy of egui-winit 0.33.3, licensed under MIT or Apache-2.0, with both license texts included. Its event adapter records the originating key and modifiers for clipboard shortcuts so the terminal can distinguish them while normal egui widgets continue to receive copy and cut events.
 
+`tests/oracle` uses the separately installed, test-only `@xterm/headless` 6.0.0 package. It is not a runtime dependency or part of release artifacts.
+
 The vendored epaint 0.33.3 renderer is available under MIT or Apache-2.0. The local patch adds OpenType weight selection and adjustable bold glyph coverage for terminal fonts.
